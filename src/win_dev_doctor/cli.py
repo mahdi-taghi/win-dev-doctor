@@ -52,6 +52,7 @@ from win_dev_doctor.fixer import apply_fixes, list_backups, restore_backup, roll
 from win_dev_doctor.mcp_setup import CLIENTS, configure_client, detect_installed_clients, registration_status
 from win_dev_doctor.models import BaseCheck, CheckResult, Status, check_tags
 from win_dev_doctor.path_snapshot import collect_path_snapshot, diff_snapshot, export_snapshot
+from win_dev_doctor.profile import detect_tool_versions, load_profile_file, render_profile_toml
 from win_dev_doctor.project_config import ProjectConfig, load_project_config
 from win_dev_doctor.registry import CheckConflict, discover_checks
 from win_dev_doctor.reporter import (
@@ -178,6 +179,7 @@ class CompletionShell(str, Enum):
     powershell = "powershell"
     pwsh = "pwsh"
     bash = "bash"
+    zsh = "zsh"
 
 
 def _powershell_profile(executable: str) -> Path | None:
@@ -207,6 +209,18 @@ def _install_completion(shell: CompletionShell, script: str, *, yes: bool) -> No
         script_path = Path.home() / ".config" / "wdd" / "completion.bash"
         line = "source ~/.config/wdd/completion.bash"
         profile: Path | None = Path.home() / ".bashrc"
+    elif shell is CompletionShell.zsh:
+        zsh_dir = Path(os.environ.get("ZDOTDIR") or Path.home())
+        if not zsh_dir.is_absolute():
+            console.print("[red]ZDOTDIR must be an absolute path; nothing was changed.[/red]")
+            raise typer.Exit(code=1)
+        profile = zsh_dir / ".zshrc"
+        script_path = zsh_dir / ".config" / "wdd" / "completion.zsh"
+        # Typer uses compdef. Initialize it only if the user's shell hasn't already done so.
+        line = (
+            "(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; } "
+            '&& source "${ZDOTDIR:-$HOME}/.config/wdd/completion.zsh"'
+        )
     else:
         local_app_data = os.environ.get("LOCALAPPDATA")
         if not local_app_data:
@@ -251,14 +265,14 @@ def completion(
     shell: Annotated[CompletionShell, typer.Argument(help="Shell to generate completion for.")],
     install: Annotated[
         bool,
-        typer.Option("--install", help="Save the script and load it from ~/.bashrc or $PROFILE."),
+        typer.Option("--install", help="Save the script and load it from .bashrc, .zshrc, or $PROFILE."),
     ] = False,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="Skip confirmation prompt when using --install."),
     ] = False,
 ) -> None:
-    """Print shell completion for Windows PowerShell, PowerShell 7, or Git Bash."""
+    """Print shell completion for Windows PowerShell, PowerShell 7, Git Bash, or Zsh."""
     template = "powershell" if shell is CompletionShell.pwsh else shell.value
     script = get_completion_script(prog_name="wdd", complete_var="_WDD_COMPLETE", shell=template)
     if install:
@@ -388,16 +402,81 @@ def schema() -> None:
     typer.echo(json.dumps(REPORT_SCHEMA, indent=2))
 
 
-@app.command()
-def diff(before: Path, after: Path) -> None:
-    """Compare check statuses in two saved wdd check --json reports."""
-    try:
-        old = read_statuses(before)
-        new = read_statuses(after)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+def _collect_local_statuses(*, only: str | None = None, deep: bool = False) -> dict[str, Status]:
+    """Run local health checks and map check IDs to their resulting statuses."""
+    config = _project_settings()
+    selected = only.split(",") if only else config.checks
+    checks = discover_checks(selected, include_deep=True) if deep else discover_checks(selected)
+    if not only and config.ignore:
+        checks = [chk for chk in checks if chk.id.lower() not in config.ignore]
+    for chk in checks:
+        if config.dev_ports is not None and isinstance(chk, (DevPortsCheck, ExcludedPortsCheck)):
+            chk.monitored_ports = config.dev_ports
+        if config.tool_versions and isinstance(chk, DevToolsCheck):
+            chk.expected_versions = config.tool_versions
+    return {res.check_id: res.status for res, _ in (_timed_check(chk) for chk in checks)}
 
-    table = Table("Check", "Before", "After", "Change", title="Check status changes")
+
+@app.command()
+def diff(
+    before: Annotated[
+        Path | None,
+        typer.Argument(help="Earlier `wdd check --json` report path."),
+    ] = None,
+    after: Annotated[
+        Path | None,
+        typer.Argument(help="Later `wdd check --json` report path."),
+    ] = None,
+    baseline: Annotated[
+        Path | None,
+        typer.Option(
+            "--baseline",
+            "-b",
+            help="Compare live local `wdd check` results against a saved team baseline JSON report.",
+        ),
+    ] = None,
+    only: Annotated[
+        str | None,
+        typer.Option(
+            "--only",
+            help="Comma-separated list of check IDs to run when using --baseline.",
+        ),
+    ] = None,
+    deep: Annotated[
+        bool,
+        typer.Option("--deep", help="Include deep checks when running local checks for --baseline."),
+    ] = False,
+) -> None:
+    """Compare check statuses in two saved reports or against a team baseline."""
+    if baseline is not None:
+        if before is not None or after is not None:
+            raise typer.BadParameter(
+                "Cannot combine --baseline with positional report paths.",
+                param_hint="--baseline",
+            )
+        try:
+            old = read_statuses(baseline)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--baseline") from exc
+        new = _collect_local_statuses(only=only, deep=deep)
+        before_col, after_col = "Baseline", "Local"
+    else:
+        if only is not None:
+            raise typer.BadParameter("--only requires --baseline.", param_hint="--only")
+        if deep:
+            raise typer.BadParameter("--deep requires --baseline.", param_hint="--deep")
+        if before is None or after is None:
+            raise typer.BadParameter(
+                "Provide both <before> and <after> report paths, or use --baseline <file>."
+            )
+        try:
+            old = read_statuses(before)
+            new = read_statuses(after)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        before_col, after_col = "Before", "After"
+
+    table = Table("Check", before_col, after_col, "Change", title="Check status changes")
     for check_id in sorted(old.keys() | new.keys()):
         previous, current = old.get(check_id), new.get(check_id)
         if previous == current:
@@ -2157,6 +2236,90 @@ def init(
     )
     output.write_text(content, encoding="utf-8")
     console.print(f"[green]Created {output}[/green] ({len(checks)} checks configured)")
+
+
+profile_app = typer.Typer(
+    name="profile",
+    help="Export or import shareable .wdd.toml environment baseline profiles.",
+    no_args_is_help=True,
+)
+app.add_typer(profile_app, name="profile")
+
+
+@profile_app.command("export")
+def profile_export(
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Path to write the exported .wdd.toml profile."),
+    ] = Path(".wdd.toml"),
+    only: Annotated[
+        str | None,
+        typer.Option("--only", help="Comma-separated list of expected check IDs to include."),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", "-f", help="Overwrite existing output file if it exists."),
+    ] = False,
+    no_color: NoColorOption = False,
+) -> None:
+    """Export current environment baseline (tool versions and expected checks) to a .wdd.toml file."""
+    out = _command_console(no_color)
+    if output.exists() and not force:
+        out.print(f"[yellow]{output} already exists. Use --force to overwrite.[/yellow]")
+        raise typer.Exit(code=1)
+
+    settings = _project_settings()
+    selected = [item.strip() for item in only.split(",") if item.strip()] if only else settings.checks
+    checks = tuple(chk.id for chk in discover_checks(selected))
+    tool_versions = {**settings.tool_versions, **detect_tool_versions()}
+    exported = ProjectConfig(
+        checks=checks,
+        ignore=settings.ignore,
+        dev_ports=settings.dev_ports,
+        tool_versions=tool_versions,
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(render_profile_toml(exported), encoding="utf-8")
+    out.print(
+        f"[green]Exported profile to {output}[/green] "
+        f"({len(checks)} checks, {len(tool_versions)} tool versions)"
+    )
+
+
+@profile_app.command("import")
+def profile_import(
+    source: Annotated[
+        Path,
+        typer.Argument(help="Path to the .wdd.toml profile file to import."),
+    ],
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Destination path for the imported .wdd.toml profile."),
+    ] = Path(".wdd.toml"),
+    force: Annotated[
+        bool,
+        typer.Option("--force", "-f", help="Overwrite existing destination file if it exists."),
+    ] = False,
+    no_color: NoColorOption = False,
+) -> None:
+    """Validate and import a shared .wdd.toml environment profile."""
+    out = _command_console(no_color)
+    try:
+        loaded = load_profile_file(source)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="source") from exc
+
+    if output.exists() and not force:
+        out.print(f"[yellow]{output} already exists. Use --force to overwrite.[/yellow]")
+        raise typer.Exit(code=1)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(render_profile_toml(loaded), encoding="utf-8")
+    checks_count = len(loaded.checks) if loaded.checks is not None else 0
+    out.print(
+        f"[green]Imported profile to {output}[/green] "
+        f"({checks_count} checks, {len(loaded.tool_versions)} tool versions)"
+    )
 
 
 def main() -> None:

@@ -1,108 +1,149 @@
-# MCP server reference
+# Model Context Protocol (MCP) Reference
 
-Run `wdd mcp` over standard input and output, or let your client launch it
-using a [client configuration](#client-configuration) below. For a client
-that needs HTTP, start `wdd mcp --transport http` and connect to
-`http://127.0.0.1:8765/mcp`. The default HTTP listener is local to your machine.
+`win-dev-doctor` ships a zero-dependency Model Context Protocol server (`wdd mcp`) exposing diagnostic tools, read-only resources, and guided troubleshooting prompts to AI coding clients.
 
-## Tools
+## Starting the Server
 
-The two flags below are the annotations returned by `tools/list`. Review
-the target of a destructive action before approving it. In particular,
-`kill_port` and `rollback_last_fix` have no preview option.
+| Mode | Command | Endpoints / Behaviour |
+| :--- | :--- | :--- |
+| **stdio** *(default)* | `wdd mcp` | Reads newline-delimited JSON-RPC 2.0 requests from stdin and writes responses to stdout. Suitable for `uvx` and IDE client launchers. |
+| **HTTP** | `wdd mcp --transport http --host 127.0.0.1 --port 8765` | Serves JSON-RPC 2.0 via `POST /mcp` (or `POST /`) and health status via `GET /health`. Emits an exposure warning when `--host` is non-loopback. |
 
-| Tool | `readOnlyHint` | `destructiveHint` | What it does |
-| --- | --- | --- | --- |
-| `run_health_check` | true | false | Run diagnostics. Limit `only` to comma-separated check IDs to narrow the results. |
-| `inspect_path` | true | false | Find missing or duplicate PATH entries and shadowed executables. |
-| `list_ports` | true | false | List listening TCP ports and their owners. Filter by `port` or set `all_ports` for the full list. |
-| `kill_port` | false | true | Stop the process listening on the required `port`. The optional `force` flag skips graceful termination. |
-| `scan_caches` | true | false | Report developer cache paths and sizes. |
-| `clean_caches` | false | true | Preview by default. An empty `targets` list selects every detected cache. Set `dry_run` to false to delete files. |
-| `preview_fixes` | true | false | Show proposed changes to user PATH and Git settings. |
-| `fix_environment` | false | true | Preview changes unless `dry_run` is false. Use `fix_path` and `fix_git` to select the changes. |
-| `rollback_last_fix` | false | true | Restore user PATH and Git settings from the most recent fix backup. |
-| `generate_report` | false | false | Return Markdown or HTML. Supplying `output_path` writes a file and can overwrite an existing report. |
-| `setup_mcp_client` | false | true | Preview registration for a required `client` ID. Set `dry_run` to false to apply it. |
+Supported MCP protocol versions in `initialize`: `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`.
 
-For example, to check a busy port first, call `list_ports` with
-`{"port": 3000}` and review the process name and PID.
+---
 
-## Resources and prompts
+## MCP Tools
 
-Use `resources/list` for discovery and `resources/read` with one of these URIs:
+Check `readOnlyHint` and `destructiveHint` in the `tools/list` response before approving a call.
+`clean_caches`, `fix_environment`, and `setup_mcp_client` default to `dry_run=true`.
+`kill_port` and `rollback_last_fix` have no preview. For example, call `list_ports` with
+`{"port": 3000}` and check the process name and PID before stopping the listener.
 
-- `wdd://report` returns the full diagnostic report as JSON.
-- `win-dev-doctor://report` returns Markdown with check results and fix hints.
-- `win-dev-doctor://path` returns a PATH audit as JSON.
+| Tool | `readOnlyHint` | `destructiveHint` | Parameters | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `run_health_check` | `true` | `false` | `only` (`string`, optional) | Run modular Windows environment diagnostics, optionally filtered by comma-separated check IDs (e.g. `"path,env,long-paths,ports"`). |
+| `inspect_path` | `true` | `false` | *(none)* | Audit `PATH` for missing directories, duplicates, and shadowed executables. |
+| `list_ports` | `true` | `false` | `all_ports` (`boolean`, optional), `port` (`integer`, optional) | List active listening TCP ports and owning process metadata (`PID`, name, executable). |
+| `kill_port` | `false` | `true` | `port` (`integer`, **required**), `force` (`boolean`, optional) | Terminate the process listening on a local TCP port (`terminator` graceful first unless `force=true`). |
+| `scan_caches` | `true` | `false` | *(none)* | Measure reclaimable space in `pip`, `uv`, `npm`, `pnpm`, `yarn`, `cargo`, `ruff`, `gradle`, and `nuget` caches. |
+| `clean_caches` | `false` | `true` | `targets` (`array[string]`, optional), `dry_run` (`boolean`, default `true`) | Preview or clean developer cache directories; empties or omitted `targets` match all discovered caches. |
+| `preview_fixes` | `true` | `false` | `fix_path` (`boolean`, default `true`), `fix_git` (`boolean`, default `true`) | Dry-run preview of user `PATH` cleanup and recommended Windows Git settings without modifying state. |
+| `fix_environment` | `false` | `true` | `dry_run` (`boolean`, default `true`), `fix_path` (`boolean`, default `true`), `fix_git` (`boolean`, default `true`) | Preview or apply user `PATH` and Git fixes; applying writes a timestamped backup for `rollback_last_fix`. |
+| `rollback_last_fix` | `false` | `true` | *(none)* | Restore user `PATH` and Git settings from the most recent backup written by `wdd fix` / `fix_environment`. |
+| `generate_report` | `false` | `false` | `format` (`"md"` \| `"html"`), `only` (`string`, optional), `redact` (`boolean`, default `true`), `output_path` (`string`, optional) | Generate a Markdown or standalone HTML diagnostic report with local usernames redacted by default. Writing to `output_path` can overwrite an existing report. |
+| `setup_mcp_client` | `false` | `true` | `client` (`string`, **required**), `runner` (`"uvx"` \| `"wdd"`, default `"uvx"`), `dry_run` (`boolean`, default `true`) | Preview or register `win-dev-doctor` in a supported client config file (creating a `.bak` backup before writing). |
 
-Clients that support `prompts/list` and `prompts/get` can offer these prompts:
+---
 
-- `troubleshoot-port` identifies the listener and explains the options before stopping it.
-- `fix-windows-path` inspects PATH and previews repairs with Git changes disabled.
-- `clean-dev-disk` compares cache sizes and previews cleanup for selected caches.
+## MCP Resources
 
-## Client configuration
+`resources/list` and `resources/read` expose read-only environment snapshots:
 
-Use the client ID from the table to preview setup, for example
-`wdd setup --client cursor --dry-run`. Omit `--dry-run` to register the
-server. The default launcher is `uvx`. Use `--runner wdd` for a local
-installation. See [supported clients](../README.md#supported-mcp-clients)
-for Windows configuration paths.
+| URI | Name | MIME Type | Contents |
+| :--- | :--- | :--- | :--- |
+| `wdd://report` | Diagnostic Report | `application/json` | Full JSON output from `run_health_check`. |
+| `win-dev-doctor://report` | Markdown Diagnostic Report | `text/markdown` | Redacted Markdown summary across all discovered checks. |
+| `win-dev-doctor://path` | PATH Audit | `application/json` | Missing `PATH` directories, duplicates, and shadowed executables. |
 
-| Client | Client ID | JSON example |
-| --- | --- | --- |
-| Claude Desktop | `claude-desktop` | [Shared](#shared) |
-| Claude Code | `claude-code` | [Shared](#shared) |
-| Cursor | `cursor` | [Shared](#shared) |
-| Windsurf | `windsurf` | [Shared](#shared) |
-| Gemini CLI | `gemini-cli` | [Shared](#shared) |
-| VS Code | `vscode` | [VS Code](#vs-code) |
-| Zed | `zed` | [Zed](#zed) |
-| Cline | `cline` | [Cline](#cline) |
-| Roo Code | `roo-code` | [Roo Code](#roo-code) |
+---
 
-These examples use the local `wdd` launcher. Merge the `win-dev-doctor`
-entry into any existing server list to keep your other registrations.
+## MCP Prompts
 
-### Shared
+`prompts/list` and `prompts/get` provide three guided diagnostic workflows (all take no arguments):
 
-```json
-{
-  "mcpServers": {
-    "win-dev-doctor": { "command": "wdd", "args": ["mcp"] }
-  }
-}
+| Prompt | Description | Guided Workflow |
+| :--- | :--- | :--- |
+| `troubleshoot-port` | Find out which process is using a local TCP port. | Calls `list_ports` for the requested port, displays process and PID, and explains options before terminating anything. |
+| `fix-windows-path` | Inspect PATH and preview repairs to missing or duplicate entries. | Combines `inspect_path` and `preview_fixes` (`fix_path=true, fix_git=false`) to explain planned `PATH` changes. |
+| `clean-dev-disk` | Find large developer caches and preview the space a cleanup would reclaim. | Runs `scan_caches` followed by `clean_caches` with `dry_run=true` before requesting user confirmation. |
+
+---
+
+## Client Configuration (`wdd setup`)
+
+Use `wdd setup` to inspect or update supported client configs (writes a `.bak` backup first):
+
+```powershell
+wdd setup --list                       # List supported clients and registration status
+wdd setup --status                     # Inspect registrations without modifying files
+wdd setup --dry-run                    # Preview config edits
+wdd setup                              # Register detected clients (via `uvx` by default)
+wdd setup --client cursor,vscode       # Target specific clients
+wdd setup --runner wdd                 # Use local `wdd` binary instead of `uvx`
+wdd setup --remove                     # Remove `win-dev-doctor` entries
 ```
 
-### VS Code
+### Supported Clients & Config Formats
 
-```json
-{
-  "servers": {
-    "win-dev-doctor": { "type": "stdio", "command": "wdd", "args": ["mcp"] }
-  }
-}
-```
+All 9 clients registered in [`CLIENTS`](../src/win_dev_doctor/mcp_setup.py):
 
-### Zed
+| Client ID | Name | Windows Config Path | Root Key | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `claude-desktop` | Claude Desktop | `%APPDATA%\Claude\claude_desktop_config.json` | `mcpServers` | `~/Library/Application Support/Claude/...` on macOS, `~/.config/Claude/...` on Linux |
+| `claude-code` | Claude Code | `<project>\.mcp.json` | `mcpServers` | Project-scoped |
+| `cursor` | Cursor | `%USERPROFILE%\.cursor\mcp.json` | `mcpServers` | Global config |
+| `vscode` | VS Code | `<project>\.vscode\mcp.json` | `servers` | Includes `"type": "stdio"` |
+| `windsurf` | Windsurf | `%USERPROFILE%\.codeium\windsurf\mcp_config.json` | `mcpServers` | Global config |
+| `zed` | Zed | `%APPDATA%\Zed\settings.json` | `context_servers` | `~/.config/zed/settings.json` on macOS/Linux; tolerates JSONC comments |
+| `cline` | Cline for VS Code | `%APPDATA%\Code\User\globalStorage\saoudrizwan.claude-dev\settings\cline_mcp_settings.json` | `mcpServers` | Sets `"disabled": false, "autoApprove": []` |
+| `roo-code` | Roo Code for VS Code | `%APPDATA%\Code\User\globalStorage\rooveterinaryinc.roo-cline\settings\mcp_settings.json` | `mcpServers` | Sets `"disabled": false, "alwaysAllow": []` |
+| `gemini-cli` | Gemini CLI | `%USERPROFILE%\.gemini\settings.json` | `mcpServers` | Global config |
 
-```json
-{
-  "context_servers": {
-    "win-dev-doctor": { "command": "wdd", "args": ["mcp"] }
-  }
-}
-```
+### Manual Configuration Examples
 
-### Cline
+Merge the `win-dev-doctor` entry into your existing server list to keep other registrations.
+For a local installation, replace `"command": "uvx"` and the entire `args` array with
+`"command": "wdd"` and `"args": ["mcp"]`. Keep your client's other fields unchanged.
+
+**Standard `mcpServers` format** (`claude-desktop`, `claude-code`, `cursor`, `windsurf`, `gemini-cli`):
 
 ```json
 {
   "mcpServers": {
     "win-dev-doctor": {
-      "command": "wdd",
-      "args": ["mcp"],
+      "command": "uvx",
+      "args": ["--from", "win-dev-doctor", "wdd", "mcp"]
+    }
+  }
+}
+```
+
+**VS Code (`vscode`, `.vscode/mcp.json`)**:
+
+```json
+{
+  "servers": {
+    "win-dev-doctor": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "win-dev-doctor", "wdd", "mcp"]
+    }
+  }
+}
+```
+
+**Zed (`zed`, `settings.json`)**:
+
+```json
+{
+  "context_servers": {
+    "win-dev-doctor": {
+      "command": "uvx",
+      "args": ["--from", "win-dev-doctor", "wdd", "mcp"]
+    }
+  }
+}
+```
+
+**Cline (`cline`) & Roo Code (`roo-code`)**:
+
+```json
+{
+  "mcpServers": {
+    "win-dev-doctor": {
+      "command": "uvx",
+      "args": ["--from", "win-dev-doctor", "wdd", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -110,17 +151,4 @@ entry into any existing server list to keep your other registrations.
 }
 ```
 
-### Roo Code
-
-```json
-{
-  "mcpServers": {
-    "win-dev-doctor": {
-      "command": "wdd",
-      "args": ["mcp"],
-      "disabled": false,
-      "alwaysAllow": []
-    }
-  }
-}
-```
+For `roo-code`, replace `"autoApprove": []` with `"alwaysAllow": []`.

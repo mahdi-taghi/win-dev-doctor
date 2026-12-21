@@ -35,6 +35,7 @@ The descriptions below come from each check's registry metadata. A check's sugge
 | `caches` | Developer Caches | Measure reclaimable space in pip, uv, npm, pnpm, cargo, gradle, and ruff caches. |
 | `disk-space` | Free Disk Space | Check free space on the system drive and the current workspace drive. |
 | `gomodcache` | Go Module Cache | Report the location and size of the Go module cache. |
+| `temp-dir` | TEMP / TMP Directories | Verify TEMP and TMP point to existing writable directories with sufficient free space. |
 | `vhdx-bloat` | Docker & WSL2 VHDX Size | Detect oversized Docker Desktop and WSL2 .vhdx virtual disks. |
 
 ## Environment
@@ -91,6 +92,7 @@ The descriptions below come from each check's registry metadata. A check's sugge
 | `gh-cli` | GitHub CLI | Check whether gh is installed and authenticated with GitHub. |
 | `js-globals` | JS Global Executables | Check whether npm, pnpm and Yarn Classic global executables are on Windows PATH. |
 | `corepack` | Corepack | Check whether Node.js Corepack is on PATH and report its version. |
+| `gh_copilot` | GitHub Copilot CLI | Check whether `gh copilot --version` succeeds and report its version. |
 | `java` | Java (JAVA_HOME) | Check JAVA_HOME validity and whether `java` on PATH matches it. |
 | `cuda` | CUDA / NVIDIA GPU | Check the NVIDIA GPU driver, nvcc toolkit and CUDA_PATH. |
 | `elixir` | Elixir & Mix | Detect Elixir and Mix on PATH and report their versions. |
@@ -177,10 +179,13 @@ The descriptions below come from each check's registry metadata. A check's sugge
 | `direnv-hook` | direnv | Check whether direnv is on PATH and report its version. |
 | `mise` | mise | Check whether mise (development tool manager) is on PATH and report its version. |
 | `biome` | Biome | Check whether Biome is on PATH and report its version. |
+| `mypy` | mypy | Check whether mypy is on PATH and report its version. |
 | `pyright` | Pyright | Check whether Pyright is on PATH and report its version. |
 | `ruff` | Ruff | Check whether Ruff is on PATH and report its version. |
 | `ansible` | Ansible | Check whether ansible is on PATH and report its version. |
 | `dust` | dust | Check whether dust is on PATH and report its version. |
+| `mosh` | mosh | Check whether mosh (mobile shell) is on PATH and report its version. |
+| `scala` | Scala / sbt | Check whether scala or sbt is on PATH. |
 | `terraform` | Terraform / OpenTofu | Check whether terraform or tofu is on PATH and report their versions. |
 | `oxlint` | oxlint | Check whether oxlint is on PATH and report its version. |
 | `choco` | Chocolatey | Check whether the Chocolatey package manager (choco) is on PATH and report its version. |
